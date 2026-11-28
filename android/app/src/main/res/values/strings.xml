@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LoopSR</string>
+    <string name="accessibility_service_description">LoopSR uses Accessibility Service only to display the floating control bar and perform your configured taps and swipes offline.</string>
+</resources>
