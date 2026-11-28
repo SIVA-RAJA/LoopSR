@@ -103,20 +103,39 @@ class ToolbarIconView(
             }
 
             ToolbarIconType.SWIPE -> {
-                // Curved arrow from bottom-left to top-right
-                path.reset()
-                val sx = cx - r * 0.85f
-                val sy = cy + r * 0.85f
-                val ex = cx + r * 0.85f
-                val ey = cy - r * 0.65f
-                path.moveTo(sx, sy)
-                path.quadTo(cx - r * 0.55f, cy - r * 0.55f, ex, ey)
-                canvas.drawPath(path, strokePaint)
+                // Clean circular 90-degree arc from bottom-left to top-right with symmetric filled arrowhead
+                val arcCenterX = cx + r * 0.55f
+                val arcCenterY = cy + r * 0.55f
+                val arcRadius = r * 1.45f
+                val rect = RectF(
+                    arcCenterX - arcRadius,
+                    arcCenterY - arcRadius,
+                    arcCenterX + arcRadius,
+                    arcCenterY + arcRadius
+                )
+                // Sweep from 185 deg (left) clockwise to 260 deg (top)
+                canvas.drawArc(rect, 185f, 75f, false, strokePaint)
 
-                // Arrowhead at (ex, ey)
-                val head = r * 0.48f
-                canvas.drawLine(ex, ey, ex - head * 0.95f, ey - head * 0.12f, strokePaint)
-                canvas.drawLine(ex, ey, ex - head * 0.12f, ey + head * 0.95f, strokePaint)
+                // Exact end point & tangent at 260 degrees
+                val endRad = Math.toRadians(260.0)
+                val endX = arcCenterX + (arcRadius * cos(endRad)).toFloat()
+                val endY = arcCenterY + (arcRadius * sin(endRad)).toFloat()
+                val tangentRad = endRad + Math.PI / 2.0
+
+                val fx = cos(tangentRad).toFloat()
+                val fy = sin(tangentRad).toFloat()
+                val nx = -fy
+                val ny = fx
+
+                val headLen = r * 0.62f
+                val headHalfW = r * 0.36f
+
+                path.reset()
+                path.moveTo(endX + fx * headLen * 0.5f, endY + fy * headLen * 0.5f)
+                path.lineTo(endX - fx * headLen * 0.5f + nx * headHalfW, endY - fy * headLen * 0.5f + ny * headHalfW)
+                path.lineTo(endX - fx * headLen * 0.5f - nx * headHalfW, endY - fy * headLen * 0.5f - ny * headHalfW)
+                path.close()
+                canvas.drawPath(path, fillPaint)
             }
 
             ToolbarIconType.SETTINGS -> {

@@ -238,6 +238,140 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _openManageConfigsDialog() async {
+    var configs = await AutoClickerChannel.listConfigs();
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF0E0E0E),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: Colors.white30),
+          ),
+          title: const Text(
+            'Saved Configurations',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: configs.isEmpty
+                ? const Text(
+                    'No saved configurations yet.\n\nArrange targets on screen, open the floating toolbar Settings, and tap SAVE CONFIG.',
+                    style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+                  )
+                : ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: configs.length,
+                      separatorBuilder: (_, _) => const Divider(color: Colors.white12),
+                      itemBuilder: (_, index) {
+                        final cfg = configs[index];
+                        final modeText = cfg.stopMode == StopMode.indefinitely
+                            ? 'Loop'
+                            : '${cfg.fixedTimeMs ~/ 1000}s';
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    cfg.name,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${cfg.targetCount} targets • ${cfg.commonDelayMs}ms • $modeText',
+                                    style: const TextStyle(color: Colors.white54, fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                if (!_status.accessibilityEnabled) {
+                                  if (ctx.mounted) Navigator.of(ctx).pop();
+                                  await _toggleOverlay();
+                                  return;
+                                }
+                                await AutoClickerChannel.loadConfig(cfg.name);
+                                if (ctx.mounted) Navigator.of(ctx).pop();
+                                await _refreshStatus();
+                              },
+                              child: const Text('LOAD', style: TextStyle(color: Colors.white)),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline, color: Colors.white54, size: 20),
+                              onPressed: () async {
+                                await AutoClickerChannel.deleteConfig(cfg.name);
+                                final updated = await AutoClickerChannel.listConfigs();
+                                setDialogState(() => configs = updated);
+                              },
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+          ),
+          actions: [
+            if (_status.overlayVisible && _status.targetCount > 0)
+              TextButton(
+                onPressed: () async {
+                  final nameCtrl = TextEditingController(
+                    text: 'Config ${configs.length + 1}',
+                  );
+                  final savedName = await showDialog<String>(
+                    context: ctx,
+                    builder: (saveCtx) => AlertDialog(
+                      backgroundColor: const Color(0xFF0E0E0E),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: Colors.white30),
+                      ),
+                      title: const Text('Save Current', style: TextStyle(color: Colors.white)),
+                      content: TextField(
+                        controller: nameCtrl,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: _inputDecoration(hint: 'Configuration name'),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(saveCtx).pop(),
+                          child: const Text('CANCEL', style: TextStyle(color: Colors.white60)),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.of(saveCtx).pop(nameCtrl.text.trim()),
+                          child: const Text('SAVE', style: TextStyle(color: Colors.white)),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (savedName != null && savedName.isNotEmpty) {
+                    await AutoClickerChannel.saveCurrentConfig(savedName);
+                    final updated = await AutoClickerChannel.listConfigs();
+                    setDialogState(() => configs = updated);
+                  }
+                },
+                child: const Text('SAVE CURRENT', style: TextStyle(color: Colors.white)),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('CLOSE', style: TextStyle(color: Colors.white70)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _openInstructionsDialog() {
     showDialog<void>(
       context: context,
@@ -301,11 +435,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
           children: [
             // Header with Logo
-            Row(
+            const Row(
               children: [
-                const LoopSRLogo(size: 46),
-                const SizedBox(width: 14),
-                const Expanded(
+                LoopSRLogo(size: 46),
+                SizedBox(width: 14),
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -326,22 +460,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ),
                     ],
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white30),
-                  ),
-                  child: const Text(
-                    'OFFLINE',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 1.2,
-                    ),
                   ),
                 ),
               ],
@@ -391,6 +509,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ? '${_status.commonDelayMs}ms • Loop'
                         : '${_status.commonDelayMs}ms • ${_status.fixedTimeMs ~/ 1000}s',
                     onTap: _openLoopSettingsDialog,
+                  ),
+                  const Divider(color: Colors.white12, height: 1),
+                  _ActionRow(
+                    icon: Icons.bookmarks_outlined,
+                    label: 'Manage configurations',
+                    onTap: _openManageConfigsDialog,
                   ),
                   const Divider(color: Colors.white12, height: 1),
                   _ActionRow(
@@ -515,7 +639,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
             const Center(
               child: Text(
-                '100% Offline • Auto-stops when screen turns off',
+                'Auto-stops when disabled, locked, or screen turns off',
                 style: TextStyle(color: Colors.white38, fontSize: 11),
               ),
             ),

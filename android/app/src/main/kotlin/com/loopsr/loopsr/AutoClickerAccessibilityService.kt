@@ -2,6 +2,7 @@ package com.loopsr.loopsr
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -115,6 +116,7 @@ class AutoClickerAccessibilityService : AccessibilityService() {
 
     private var currentIndex: Int = 0
     private var runGeneration: Long = 0L
+    private var isDispatchingGesture: Boolean = false
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -180,8 +182,120 @@ class AutoClickerAccessibilityService : AccessibilityService() {
         toolbarView = null
         toolbarParams = null
         playIconView = null
+        isDispatchingGesture = false
         isOverlayVisible = false
         onStateChanged?.invoke()
+    }
+
+    fun targetCount(): Int = targets.size
+
+    fun saveCurrentConfig(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || targets.isEmpty()) return false
+        val savedTargets = targets.map { t ->
+            val p = t.primaryParams
+            val sp = t.startParams
+            SavedTarget(
+                id = t.id,
+                isSwipe = t.isSwipe,
+                x = if (t.isSwipe) (sp?.x ?: 0) else (p?.x ?: 0),
+                y = if (t.isSwipe) (sp?.y ?: 0) else (p?.y ?: 0),
+                endX = if (t.isSwipe) (p?.x ?: 0) else 0,
+                endY = if (t.isSwipe) (p?.y ?: 0) else 0,
+                delayMs = t.delayMs,
+                swipeDurationMs = t.swipeDurationMs,
+            )
+        }
+        ConfigStore.saveConfig(
+            this,
+            SavedConfig(
+                name = trimmed,
+                commonDelayMs = commonDelayMs,
+                stopMode = stopMode,
+                fixedTimeMs = fixedTimeMs,
+                targets = savedTargets,
+            )
+        )
+        onStateChanged?.invoke()
+        return true
+    }
+
+    fun loadSavedConfig(name: String): Boolean {
+        val cfg = ConfigStore.getConfig(this, name) ?: return false
+        if (!isOverlayVisible) {
+            showOverlay()
+        }
+        stopClicking()
+        dismissDialog()
+        removeAllTargets()
+
+        commonDelayMs = cfg.commonDelayMs
+        stopMode = cfg.stopMode
+        fixedTimeMs = cfg.fixedTimeMs
+
+        for (saved in cfg.targets) {
+            addRestoredTarget(saved)
+        }
+        onStateChanged?.invoke()
+        return true
+    }
+
+    private fun addRestoredTarget(saved: SavedTarget) {
+        val sizePx = dp(targetSizeDp)
+        val startSizePx = (sizePx * 0.68f).toInt()
+        val index = targets.size + 1
+
+        if (!saved.isSwipe) {
+            val target = TargetItem(
+                id = index,
+                isSwipe = false,
+                delayMs = saved.delayMs.coerceAtLeast(50L),
+            )
+            val view = createNumberedCircleView(index, sizePx)
+            val params = baseOverlayParams(sizePx, sizePx, saved.x, saved.y)
+            attachTargetTouchListener(view, params, target, onMoved = null)
+            target.primaryView = view
+            target.primaryParams = params
+            targets.add(target)
+            windowManager.addView(view, params)
+        } else {
+            val target = TargetItem(
+                id = index,
+                isSwipe = true,
+                delayMs = saved.delayMs.coerceAtLeast(50L),
+                swipeDurationMs = saved.swipeDurationMs.coerceAtLeast(100L),
+            )
+            val lineView = SwipeLineView(this)
+            val lineParams = baseOverlayParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                0,
+                0,
+                touchable = false
+            )
+            val startView = View(this).apply {
+                background = swipeStartDrawable(startSizePx)
+            }
+            val startParams = baseOverlayParams(startSizePx, startSizePx, saved.x, saved.y)
+            val endView = createNumberedCircleView(index, sizePx)
+            val endParams = baseOverlayParams(sizePx, sizePx, saved.endX, saved.endY)
+
+            attachTargetTouchListener(startView, startParams, target) { updateSwipeLine(target) }
+            attachTargetTouchListener(endView, endParams, target) { updateSwipeLine(target) }
+
+            target.lineView = lineView
+            target.lineParams = lineParams
+            target.startView = startView
+            target.startParams = startParams
+            target.primaryView = endView
+            target.primaryParams = endParams
+            targets.add(target)
+
+            windowManager.addView(lineView, lineParams)
+            windowManager.addView(startView, startParams)
+            windowManager.addView(endView, endParams)
+            updateSwipeLine(target)
+        }
     }
 
     fun applyAppearanceSettings(newTargetSizeDp: Int, newToolbarSizeDp: Int) {
@@ -597,8 +711,13 @@ class AutoClickerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isDeviceLocked(): Boolean {
+        val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        return km.isKeyguardLocked
+    }
+
     private fun startClicking() {
-        if (isRunning) return
+        if (!isOverlayVisible || isRunning) return
         if (targets.isEmpty()) {
             Toast.makeText(this, "Add at least 1 target first", Toast.LENGTH_SHORT).show()
             return
@@ -607,6 +726,7 @@ class AutoClickerAccessibilityService : AccessibilityService() {
         runGeneration++
         val activeGen = runGeneration
         isRunning = true
+        isDispatchingGesture = false
         currentIndex = 0
         playIconView?.updateIcon(ToolbarIconType.PAUSE)
         setTargetsTouchable(false)
@@ -621,17 +741,22 @@ class AutoClickerAccessibilityService : AccessibilityService() {
     }
 
     fun stopClicking() {
-        if (!isRunning) return
         runGeneration++
+        val wasRunning = isRunning
         isRunning = false
+        isDispatchingGesture = false
         handler.removeCallbacksAndMessages(null)
-        playIconView?.updateIcon(ToolbarIconType.PLAY)
-        setTargetsTouchable(true)
-        onStateChanged?.invoke()
+        if (isOverlayVisible) {
+            playIconView?.updateIcon(ToolbarIconType.PLAY)
+            setTargetsTouchable(true)
+        }
+        if (wasRunning) {
+            onStateChanged?.invoke()
+        }
     }
 
     private fun scheduleNextStep(gen: Long) {
-        if (!isRunning || gen != runGeneration || targets.isEmpty()) return
+        if (!isOverlayVisible || !isRunning || gen != runGeneration || targets.isEmpty()) return
         val target = targets[currentIndex]
         val delay = target.delayMs.coerceAtLeast(50L)
         handler.postDelayed({
@@ -640,7 +765,15 @@ class AutoClickerAccessibilityService : AccessibilityService() {
     }
 
     private fun executeTarget(target: TargetItem, gen: Long) {
-        if (!isRunning || gen != runGeneration) return
+        if (!isOverlayVisible || !isRunning || gen != runGeneration || isDispatchingGesture) return
+        if (isDeviceLocked()) {
+            stopClicking()
+            return
+        }
+
+        val dm = screenMetrics()
+        val maxX = (dm.widthPixels - 1).coerceAtLeast(1).toFloat()
+        val maxY = (dm.heightPixels - 1).coerceAtLeast(1).toFloat()
 
         val primary = target.primaryView ?: run {
             stopClicking()
@@ -648,8 +781,8 @@ class AutoClickerAccessibilityService : AccessibilityService() {
         }
         val primaryLoc = IntArray(2)
         primary.getLocationOnScreen(primaryLoc)
-        val endX = primaryLoc[0] + primary.width / 2f
-        val endY = primaryLoc[1] + primary.height / 2f
+        val endX = (primaryLoc[0] + primary.width / 2f).coerceIn(1f, maxX)
+        val endY = (primaryLoc[1] + primary.height / 2f).coerceIn(1f, maxY)
 
         val path = Path()
         val durationMs: Long
@@ -660,8 +793,8 @@ class AutoClickerAccessibilityService : AccessibilityService() {
             }
             val startLoc = IntArray(2)
             start.getLocationOnScreen(startLoc)
-            val startX = startLoc[0] + start.width / 2f
-            val startY = startLoc[1] + start.height / 2f
+            val startX = (startLoc[0] + start.width / 2f).coerceIn(1f, maxX)
+            val startY = (startLoc[1] + start.height / 2f).coerceIn(1f, maxY)
             path.moveTo(startX, startY)
             path.lineTo(endX, endY)
             durationMs = target.swipeDurationMs.coerceAtLeast(100L)
@@ -673,16 +806,19 @@ class AutoClickerAccessibilityService : AccessibilityService() {
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
+        isDispatchingGesture = true
         val dispatched = dispatchGesture(
             gesture,
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    if (!isRunning || gen != runGeneration || targets.isEmpty()) return
+                    isDispatchingGesture = false
+                    if (!isOverlayVisible || !isRunning || gen != runGeneration || targets.isEmpty()) return
                     currentIndex = (currentIndex + 1) % targets.size
                     scheduleNextStep(gen)
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
+                    isDispatchingGesture = false
                     if (isRunning && gen == runGeneration) {
                         stopClicking()
                     }
@@ -692,6 +828,7 @@ class AutoClickerAccessibilityService : AccessibilityService() {
         )
 
         if (!dispatched) {
+            isDispatchingGesture = false
             stopClicking()
         }
     }
@@ -862,10 +999,42 @@ class AutoClickerAccessibilityService : AccessibilityService() {
         }
         card.addView(applyAllCheck)
 
+        val configRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val saveCfgBtn = Button(this).apply {
+            text = "SAVE CONFIG"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(26, 26, 26))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                if (targets.isEmpty()) {
+                    Toast.makeText(this@AutoClickerAccessibilityService, "Add targets before saving", Toast.LENGTH_SHORT).show()
+                } else {
+                    showSaveConfigDialog()
+                }
+            }
+        }
+        val loadCfgBtn = Button(this).apply {
+            text = "LOAD CONFIG"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(26, 26, 26))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener { showLoadConfigDialog() }
+        }
+        configRow.addView(saveCfgBtn)
+        configRow.addView(loadCfgBtn)
+        card.addView(configRow)
+
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
-            setPadding(0, dp(16), 0, 0)
+            setPadding(0, dp(12), 0, 0)
         }
         btnRow.addView(dialogActionButton("CANCEL") { dismissDialog() })
         btnRow.addView(dialogActionButton("SAVE") {
@@ -886,6 +1055,93 @@ class AutoClickerAccessibilityService : AccessibilityService() {
         })
         card.addView(btnRow)
 
+        presentDialogCard(card)
+    }
+
+    private fun showSaveConfigDialog() {
+        dismissDialog()
+        val card = buildDialogCard()
+        card.addView(TextView(this).apply {
+            text = "Save Configuration"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(10))
+        })
+        val nameInput = EditText(this).apply {
+            hint = "Configuration name"
+            setText("Config ${ConfigStore.listConfigs(this@AutoClickerAccessibilityService).size + 1}")
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setBackgroundColor(Color.rgb(26, 26, 26))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        card.addView(nameInput)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(14), 0, 0)
+        }
+        btnRow.addView(dialogActionButton("CANCEL") { dismissDialog() })
+        btnRow.addView(dialogActionButton("SAVE") {
+            val name = nameInput.text.toString().trim()
+            if (saveCurrentConfig(name)) {
+                Toast.makeText(this, "Saved \"$name\"", Toast.LENGTH_SHORT).show()
+                dismissDialog()
+            } else {
+                Toast.makeText(this, "Enter a valid name", Toast.LENGTH_SHORT).show()
+            }
+        })
+        card.addView(btnRow)
+        presentDialogCard(card)
+    }
+
+    private fun showLoadConfigDialog() {
+        dismissDialog()
+        val configs = ConfigStore.listConfigs(this)
+        val card = buildDialogCard()
+        card.addView(TextView(this).apply {
+            text = "Load Configuration"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        if (configs.isEmpty()) {
+            card.addView(TextView(this).apply {
+                text = "No saved configurations yet."
+                setTextColor(Color.GRAY)
+                setPadding(0, dp(8), 0, dp(8))
+            })
+        } else {
+            configs.forEach { cfg ->
+                val row = Button(this).apply {
+                    text = "${cfg.name} (${cfg.targets.size} targets)"
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.rgb(24, 24, 24))
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setOnClickListener {
+                        loadSavedConfig(cfg.name)
+                    }
+                }
+                card.addView(row, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) })
+            }
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+        btnRow.addView(dialogActionButton("CLOSE") { dismissDialog() })
+        card.addView(btnRow)
         presentDialogCard(card)
     }
 

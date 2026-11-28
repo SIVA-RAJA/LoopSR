@@ -80,6 +80,41 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "listConfigs" -> {
+                    val list = ConfigStore.listConfigs(this).map { cfg ->
+                        mapOf(
+                            "name" to cfg.name,
+                            "targetCount" to cfg.targets.size,
+                            "commonDelayMs" to cfg.commonDelayMs,
+                            "stopMode" to if (cfg.stopMode == StopMode.FIXED_TIME) "fixedTime" else "indefinitely",
+                            "fixedTimeMs" to cfg.fixedTimeMs,
+                        )
+                    }
+                    result.success(list)
+                }
+
+                "saveCurrentConfig" -> {
+                    val name = call.argument<String>("name") ?: ""
+                    val ok = AutoClickerAccessibilityService.instance?.saveCurrentConfig(name) ?: false
+                    result.success(ok)
+                }
+
+                "loadConfig" -> {
+                    val name = call.argument<String>("name") ?: ""
+                    val service = AutoClickerAccessibilityService.instance
+                    if (service == null || !isAccessibilityServiceEnabled()) {
+                        result.success(false)
+                    } else {
+                        result.success(service.loadSavedConfig(name))
+                    }
+                }
+
+                "deleteConfig" -> {
+                    val name = call.argument<String>("name") ?: ""
+                    ConfigStore.deleteConfig(this, name)
+                    result.success(true)
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -102,6 +137,7 @@ class MainActivity : FlutterActivity() {
             "fixedTimeMs" to (service?.fixedTimeMs ?: 300_000L),
             "targetSizeDp" to (service?.targetSizeDp ?: 44),
             "toolbarSizeDp" to (service?.toolbarSizeDp ?: 40),
+            "targetCount" to (service?.targetCount() ?: 0),
         )
     }
 

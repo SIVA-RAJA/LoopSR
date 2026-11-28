@@ -2,6 +2,34 @@ import 'package:flutter/services.dart';
 
 enum StopMode { indefinitely, fixedTime }
 
+class SavedConfigInfo {
+  const SavedConfigInfo({
+    required this.name,
+    required this.targetCount,
+    required this.commonDelayMs,
+    required this.stopMode,
+    required this.fixedTimeMs,
+  });
+
+  final String name;
+  final int targetCount;
+  final int commonDelayMs;
+  final StopMode stopMode;
+  final int fixedTimeMs;
+
+  factory SavedConfigInfo.fromMap(Map<dynamic, dynamic> map) {
+    return SavedConfigInfo(
+      name: (map['name'] as String?) ?? '',
+      targetCount: (map['targetCount'] as num?)?.toInt() ?? 0,
+      commonDelayMs: (map['commonDelayMs'] as num?)?.toInt() ?? 500,
+      stopMode: map['stopMode'] == 'fixedTime'
+          ? StopMode.fixedTime
+          : StopMode.indefinitely,
+      fixedTimeMs: (map['fixedTimeMs'] as num?)?.toInt() ?? 300000,
+    );
+  }
+}
+
 class ClickerStatus {
   const ClickerStatus({
     required this.accessibilityEnabled,
@@ -12,6 +40,7 @@ class ClickerStatus {
     required this.fixedTimeMs,
     required this.targetSizeDp,
     required this.toolbarSizeDp,
+    required this.targetCount,
   });
 
   final bool accessibilityEnabled;
@@ -22,6 +51,7 @@ class ClickerStatus {
   final int fixedTimeMs;
   final int targetSizeDp;
   final int toolbarSizeDp;
+  final int targetCount;
 
   factory ClickerStatus.initial() => const ClickerStatus(
         accessibilityEnabled: false,
@@ -32,6 +62,7 @@ class ClickerStatus {
         fixedTimeMs: 300000,
         targetSizeDp: 44,
         toolbarSizeDp: 40,
+        targetCount: 0,
       );
 
   factory ClickerStatus.fromMap(Map<dynamic, dynamic> map) {
@@ -46,6 +77,7 @@ class ClickerStatus {
       fixedTimeMs: (map['fixedTimeMs'] as num?)?.toInt() ?? 300000,
       targetSizeDp: (map['targetSizeDp'] as num?)?.toInt() ?? 44,
       toolbarSizeDp: (map['toolbarSizeDp'] as num?)?.toInt() ?? 40,
+      targetCount: (map['targetCount'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -108,5 +140,32 @@ class AutoClickerChannel {
       'targetSizeDp': targetSizeDp,
       'toolbarSizeDp': toolbarSizeDp,
     });
+  }
+
+  static Future<List<SavedConfigInfo>> listConfigs() async {
+    try {
+      final res = await _channel.invokeMethod<List<dynamic>>('listConfigs');
+      if (res == null) return const [];
+      return res
+          .whereType<Map<dynamic, dynamic>>()
+          .map(SavedConfigInfo.fromMap)
+          .toList();
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  static Future<bool> saveCurrentConfig(String name) async {
+    final res = await _channel.invokeMethod<bool>('saveCurrentConfig', {'name': name});
+    return res ?? false;
+  }
+
+  static Future<bool> loadConfig(String name) async {
+    final res = await _channel.invokeMethod<bool>('loadConfig', {'name': name});
+    return res ?? false;
+  }
+
+  static Future<void> deleteConfig(String name) async {
+    await _channel.invokeMethod<bool>('deleteConfig', {'name': name});
   }
 }
